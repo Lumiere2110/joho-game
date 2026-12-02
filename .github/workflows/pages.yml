@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
   pages: write
   id-token: write
 
@@ -26,6 +26,14 @@ jobs:
       - run: npm ci
       - run: npm test
       - run: npm run build
+      # Lumiere Launcher がダウンロードできるよう、ビルド結果を build ブランチにも置く
+      - name: Publish build branch
+        run: |
+          cd dist
+          git init -q -b build
+          git add -A
+          git -c user.name=github-actions -c user.email=41898282+github-actions[bot]@users.noreply.github.com commit -qm "build ${GITHUB_SHA}"
+          git push -qf "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" build
       - uses: actions/upload-pages-artifact@v3
         with:
           path: dist
