@@ -29,11 +29,14 @@ jobs:
       # Lumiere Launcher がダウンロードできるよう、ビルド結果を build ブランチにも置く
       - name: Publish build branch
         run: |
+          MSG="$(git log -1 --format=%B)"
+          REPO="https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git"
           cd dist
           git init -q -b build
+          git fetch -q --depth=30 "$REPO" build && git reset -q --soft FETCH_HEAD || true
           git add -A
-          git -c user.name=github-actions -c user.email=41898282+github-actions[bot]@users.noreply.github.com commit -qm "build ${GITHUB_SHA}"
-          git push -qf "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" build
+          git -c user.name=github-actions -c user.email=41898282+github-actions[bot]@users.noreply.github.com commit -qm "$MSG" || exit 0
+          git push -q "$REPO" HEAD:build
       - uses: actions/upload-pages-artifact@v3
         with:
           path: dist
