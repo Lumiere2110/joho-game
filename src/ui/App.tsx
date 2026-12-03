@@ -62,7 +62,7 @@ function diffStatus(before: StatusItem[], after: StatusItem[], mode: Mode): Toas
   return out;
 }
 
-export function App() {
+export function App({ onExit }: { onExit?: () => void } = {}) {
   const [state, rawDispatch] = useReducer(rootReduce, null, () => loadGame());
   const [term, setTerm] = useState<string | null>(null);
   const [glossary, setGlossary] = useState(false);
@@ -191,7 +191,7 @@ export function App() {
     [state, dispatch, mode, screen, setScreen, sel, frozen],
   );
 
-  if (!state || !ctx) return <Title onStart={(name) => dispatch({ type: 'newGame', seed: (Date.now() % 2147483647) | 0, companyName: name })} />;
+  if (!state || !ctx) return <Title onStart={(name) => dispatch({ type: 'newGame', seed: (Date.now() % 2147483647) | 0, companyName: name })} onExit={onExit} />;
 
   const time = {
     speed,
@@ -302,6 +302,7 @@ export function App() {
           }}
           guideOn={guideView !== 'off'}
           onGuide={() => setGuideView(guideView === 'off' ? 'open' : 'off')}
+          onExit={onExit}
         />
       )}
     </GameCtx.Provider>
@@ -314,7 +315,7 @@ function BadCount() {
   return n ? <span className="cnt" aria-label={`急ぎ ${n}件`}>{n}</span> : null;
 }
 
-function Title({ onStart }: { onStart: (name: string) => void }) {
+function Title({ onStart, onExit }: { onStart: (name: string) => void; onExit?: () => void }) {
   const [name, setName] = useState('ルミエール情報システム');
   return (
     <div className="title-screen">
@@ -333,9 +334,16 @@ function Title({ onStart }: { onStart: (name: string) => void }) {
           <span>会社の名前</span>
           <input type="text" value={name} onChange={(e) => setName(e.target.value)} maxLength={24} />
         </label>
-        <button className="btn primary big" disabled={!name.trim()} onClick={() => onStart(name.trim())}>
-          会社を立ち上げる
-        </button>
+        <div className="row">
+          {onExit && (
+            <button className="btn ghost" onClick={onExit}>
+              ← モード選択へ
+            </button>
+          )}
+          <button className="btn primary big" style={{ marginLeft: 'auto' }} disabled={!name.trim()} onClick={() => onStart(name.trim())}>
+            会社を立ち上げる
+          </button>
+        </div>
       </div>
     </div>
   );
@@ -428,7 +436,7 @@ function TopBar({ time, setMode, onGlossary, onHelp }: { time: TimeCtl; setMode:
   );
 }
 
-function TermModal({ id, onClose }: { id: string; onClose: () => void }) {
+export function TermModal({ id, onClose }: { id: string; onClose: () => void }) {
   const t = termById(id);
   if (!t) return null;
   return (
@@ -447,7 +455,7 @@ function TermModal({ id, onClose }: { id: string; onClose: () => void }) {
   );
 }
 
-function GlossaryModal({ onClose, onPick }: { onClose: () => void; onPick: (id: string) => void }) {
+export function GlossaryModal({ onClose, onPick }: { onClose: () => void; onPick: (id: string) => void }) {
   const { s } = useGame();
   const [cat, setCat] = useState<string>('all');
   const [q, setQ] = useState('');
@@ -495,7 +503,7 @@ function GlossaryModal({ onClose, onPick }: { onClose: () => void; onPick: (id: 
   );
 }
 
-function HelpModal({ onClose, onTour, guideOn, onGuide }: { onClose: () => void; onTour: () => void; guideOn: boolean; onGuide: () => void }) {
+function HelpModal({ onClose, onTour, guideOn, onGuide, onExit }: { onClose: () => void; onTour: () => void; guideOn: boolean; onGuide: () => void; onExit?: () => void }) {
   return (
     <Modal onClose={onClose} wide>
       <h2>遊び方</h2>
@@ -541,6 +549,11 @@ function HelpModal({ onClose, onTour, guideOn, onGuide }: { onClose: () => void;
         </ol>
         <p className="muted small">青い点線の言葉は用語です。クリックすると説明が出て、用語集に登録されます。進行は自動でブラウザに保存されます。</p>
         <div className="row">
+          {onExit && (
+            <button className="btn" onClick={onExit}>
+              モード選択へ
+            </button>
+          )}
           <button
             className="btn danger"
             onClick={() => {
