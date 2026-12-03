@@ -32,7 +32,11 @@ export type ItemType =
   | 'switch'
   | 'firewall'
   | 'ap'
-  | 'ups';
+  | 'ups'
+  | 'nas'
+  | 'monitor'
+  | 'camera'
+  | 'signage';
 
 /** サーバーの役割 */
 export type ServerRole = 'web' | 'db' | 'none';
@@ -115,7 +119,33 @@ export interface Business {
   catalog: number; // オンライン：商品数（EC）／会員を探すデータの件数
   active: boolean;
   startWeek: number;
+  supplierId: string; // 仕入先（店舗・EC）。SUPPLIERS の id
 }
+
+// ------------------------------------------------------------
+// 市場にいるほかの会社（競合他社）と仕入先
+// ------------------------------------------------------------
+/** 競合他社の作戦 low=安さで勝負 premium=品質で勝負 balanced=相手に合わせる */
+export type RivalStrategy = 'low' | 'premium' | 'balanced';
+
+export interface Competitor {
+  id: string;
+  name: string;
+  template: TemplateId; // どの市場で戦うか（同じ種類の事業と客を取り合う）
+  location: LocationId | null; // 店舗型は同じ立地（商圏）の店とだけ取り合う
+  strategy: RivalStrategy;
+  price: number; // 売値（円）。受託は万円/人週
+  quality: number; // 0〜100
+  awareness: number; // 認知度 0〜1
+  tech: number; // IT の力 0〜100（キャッシュレス・サイトの速さ・止まりにくさ）
+  cash: number; // 手元のお金（万円）。尽きると撤退する
+  share: number; // 先週の、取り合っているお客さんのうちこの会社が取った割合
+  down: boolean; // 今週システム障害で止まっている
+  since: number; // 参入した週
+}
+
+/** 仕入先と結んだ契約の種類（カタログは catalog.ts の SUPPLIERS） */
+export type SupplierCategory = 'food' | 'goods';
 
 // ------------------------------------------------------------
 // 社員
@@ -162,7 +192,7 @@ export interface BizWeek {
 
 export interface Incident {
   week: number;
-  kind: 'failure' | 'attack' | 'outage' | 'quit' | 'info';
+  kind: 'failure' | 'attack' | 'outage' | 'quit' | 'info' | 'market';
   title: string;
   detail: string;
   node?: string;
@@ -186,7 +216,7 @@ export interface LogEntry {
 }
 
 export interface BizState {
-  version: 2;
+  version: 3;
   kind: 'sandbox';
   companyName: string;
   ceoName: string;
@@ -199,6 +229,7 @@ export interface BizState {
   links: Link[];
   db: Database;
   businesses: Business[];
+  competitors: Competitor[];
   employees: Employee[];
   candidates: Employee[];
   policy: Policy;

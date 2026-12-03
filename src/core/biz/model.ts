@@ -3,9 +3,10 @@
 // 「何人さばけるか（処理能力）」を、店舗の設備・社員・ネットワーク・サーバー・データベースから計算する。
 // 乱数は使わない（同じ状態なら同じ結果）。毎週の出来事（故障・攻撃）は sim.ts が決める。
 // ============================================================
-import { HOURS_PER_WEEK, KWH_PRICE, SIZES, itemDef, linkDef, locationById, marketSalary, rulesFor, tablesFor, DATA_TABLES, type TemplateDef } from './catalog';
+import { EDI_SAVING, HOURS_PER_WEEK, KWH_PRICE, SIZES, itemDef, linkDef, locationById, marketSalary, rulesFor, tablesFor, DATA_TABLES, type TemplateDef } from './catalog';
 import { findPath, inbound, outbound, serversByRole, INTERNET, pathMbps } from './network';
 import { hasColumns, hasIndex } from './sql';
+import { appeal, competition, supplierOf, type Competition } from './market';
 import type { BizState, Business, Employee, Site } from './types';
 
 export const OPEN_HOURS = 84; // 店の営業時間（12時間×7日）
@@ -104,6 +105,25 @@ export interface Analysis {
   requestsPeak?: number;
   dbRead?: { rows: number; indexed: boolean; table: string; column: string };
   record: boolean; // データベースに記録できるか
+  competition?: Competition; // 競合との取り合い
+  appeal?: number; // 比べられたときのこちらの魅力（market.ts の appeal）
+}
+
+/** 仕入先・電子発注・棚卸ロスを入れた実際の原価（円） */
+function realUnitCost(b: Business, record: boolean, notes: string[], shrink: boolean) {
+  const sup = supplierOf(b);
+  let c = b.unitCost * (sup?.cost ?? 1);
+  if (sup?.edi && record) c *= 1 - EDI_SAVING;
+  if (shrink) c *= 1.02;
+  if (sup && sup.edi && !record) notes.push(`${sup.name} は電子発注（EDI）に対応。売上データを記録すれば自動発注で原価 −${EDI_SAVING * 100}%`);
+  return c;
+}
+
+/** 競合に取られる分を需要に反映し、メモを残す */
+function applyCompetition(s: BizState, b: Business, tech: number, notes: string[]) {
+  const comp = competition(s, b, tech);
+  if (comp.rivals.length && comp.factor < 0.97) notes.push(`競合（${comp.rivals.map((r) => r.name).join('・')}）にお客さんを取られている。比べて選ぶ人のうちこちらは ${Math.round(comp.share * 100)}%`);
+  return comp;
 }
 
 const priceFactor = (t: TemplateDef, price: number) => clamp(Math.pow(t.refPrice / Math.max(1, price), 1.5), 0.05, 3);
@@ -158,6 +178,13 @@ function analyzeStore(s: BizState, b: Business, t: TemplateDef): Analysis {
     demand *= 1 - CASHLESS * cashOnly;
     notes.push(`レジ${regs.length - online}台がネットにつながらず、キャッシュレスのお客さん（約${CASHLESS * 100}%）を逃している`);
   }
+  // デジタルサイネージ：ネットにつながっていれば内容を毎日更新でき、入る人が増える
+  const signs = site.items.filter((i) => itemDef(i.type).signage);
+  if (signs.some((i) => outbound(s, i.id))) demand *= 1.08;
+  else if (signs.length) notes.push('サイネージがネットにつながっていないので、古い内容のまま（効果なし）');
+  // 競合：同じ立地の同じ種類の店とお客さんを取り合う。キャッシュレスに対応しているほど便利
+  const comp = applyCompetition(s, b, 1 - CASHLESS * cashOnly, notes);
+  demand *= comp.factor;
   // 処理能力：一番小さいところで決まる
   const caps: { name: string; v: number }[] = [];
   caps.push({ name: 'レジの会計', v: regs.length * (itemDef('register').register ?? 40) * OPEN_HOURS });
@@ -174,14 +201,17 @@ function analyzeStore(s: BizState, b: Business, t: TemplateDef): Analysis {
   const d = dataReady(s, b, regs.map((r) => r.id));
   const record = d.tablesOk && d.reach;
   checks.push({ label: '売上をデータベースに記録（sales テーブル＋DBサーバー）', ok: record, warn: true, fix: !d.tablesOk ? 'データベース画面かターミナルで sales テーブルを作る' : !d.hasDb ? 'サーバーを置いて役割を DB にする' : 'レジから DB サーバーまでネットワークをつなぐ（別の拠点なら VPN）' });
-  const unitCost = record ? b.unitCost : b.unitCost * 1.05;
+  // 物販の店：ネットにつながった防犯カメラがないと、万引きなどの棚卸ロスで原価が約2%高い
+  const shrink = !!t.needsShelf && !site.items.some((i) => itemDef(i.type).camera && outbound(s, i.id));
+  if (shrink) notes.push('防犯カメラ（ネットにつないだもの）がないので、棚卸ロスで原価が2%高い');
+  const unitCost = realUnitCost(b, record, notes, shrink) * (record ? 1 : 1.05);
   if (!record) notes.push('売上データがないので発注が勘頼み。廃棄ロスで原価が5%高い');
   // 品質：店員の接客の腕前と、待たせたかどうか
   const avgSkill = staff.length ? staff.reduce((a, e) => a + e.skills.service, 0) / staff.length : 0;
   const util = capacity > 0 ? demand / capacity : demand > 0 ? 9 : 0;
-  const qualityTarget = clamp(20 + avgSkill * 14 + Math.min(10, comfortOf(site)) - (util > 1 ? Math.min(30, (util - 1) * 40) : 0), 0, 100);
+  const qualityTarget = clamp(20 + avgSkill * 14 + Math.min(10, comfortOf(site)) + (supplierOf(b)?.quality ?? 0) - (util > 1 ? Math.min(30, (util - 1) * 40) : 0), 0, 100);
   if (util > 1.05) notes.push(`お客さんを待たせている（${min.name}が足りない）。品質と評判が下がる`);
-  return { demand: Math.round(demand), capacity, sales, bottleneck: util > 1 ? min.name : '需要（お客さんの数）', checks, notes, unitCost, revenue: (sales * b.price) / 10000, qualityTarget, utilization: util, record };
+  return { demand: Math.round(demand), capacity, sales, bottleneck: util > 1 ? min.name : '需要（お客さんの数）', checks, notes, unitCost, revenue: (sales * b.price) / 10000, qualityTarget, utilization: util, record, competition: comp, appeal: compAppeal(b, 1 - CASHLESS * cashOnly) };
 }
 
 // ------------------------------------------------------------
@@ -266,17 +296,19 @@ function analyzeOnline(s: BizState, b: Business, t: TemplateDef, outageHours = 0
   let revenue: number;
   let signups: number | undefined;
   let churn: number | undefined;
+  // 競合：サイトが速く止まらないほど、比べたときに選ばれる
+  const comp = applyCompetition(s, b, ready ? speed : 0, notes);
   if (sub) {
     // 市場の大きさには限りがある（契約者が増えるほど、新しく契約する人は減る）
     const market = 20000 * (0.5 + s.reputation / 50);
-    demand = visits * (t.conv ?? 0.01) * pf * repFactor(s) * Math.max(0, 1 - b.customers / market);
+    demand = visits * (t.conv ?? 0.01) * pf * repFactor(s) * Math.max(0, 1 - b.customers / market) * comp.factor;
     signups = demand * speed * avail;
     // 解約：月3%（週0.7%）が基本。止まったり遅かったりすると増える
     churn = b.customers * (0.007 + outageHours * 0.001 + (response > 2 ? 0.01 : 0));
     sales = Math.round(signups);
     revenue = (b.customers * b.price) / 4.33 / 10000;
   } else {
-    demand = visits * (t.conv ?? 0.02) * pf * repFactor(s) * catalogF;
+    demand = visits * (t.conv ?? 0.02) * pf * repFactor(s) * catalogF * comp.factor;
     sales = Math.floor(demand * speed * avail);
     revenue = (sales * b.price) / 10000;
   }
@@ -284,7 +316,7 @@ function analyzeOnline(s: BizState, b: Business, t: TemplateDef, outageHours = 0
   const devPower = staff.reduce((a, e) => a + e.skills.dev * productivity(s, e), 0);
   const load = sub ? b.customers / 3000 : sales / 400; // サポート1人で SaaS 3000人／EC 週400件
   const support = staff.length;
-  const qualityTarget = clamp(25 + devPower * 7 - (load > support ? Math.min(30, (load - support) * 10) : 0) - (response > 2 ? 15 : 0), 0, 100);
+  const qualityTarget = clamp(25 + devPower * 7 + (supplierOf(b)?.quality ?? 0) * 0.5 - (load > support ? Math.min(30, (load - support) * 10) : 0) - (response > 2 ? 15 : 0), 0, 100);
   if (load > support) notes.push(`サポートの人手が足りない（${support}人で約${Math.ceil(load)}人分の仕事）`);
   return {
     demand: Math.round(demand),
@@ -293,7 +325,7 @@ function analyzeOnline(s: BizState, b: Business, t: TemplateDef, outageHours = 0
     bottleneck: !ready ? checks.find((c) => !c.ok && !c.warn)?.label ?? '準備ができていない' : lost > 0 ? 'サーバー・回線の処理能力' : response > 1 ? '応答が遅い' : '需要（お客さんの数）',
     checks,
     notes,
-    unitCost: b.unitCost,
+    unitCost: sub ? b.unitCost : realUnitCost(b, ready, notes, false),
     revenue,
     qualityTarget,
     utilization: rho,
@@ -305,6 +337,8 @@ function analyzeOnline(s: BizState, b: Business, t: TemplateDef, outageHours = 0
     requestsPeak: lambda,
     dbRead: { rows: read, indexed, table: lk.table, column: lk.column },
     record: ready,
+    competition: comp,
+    appeal: compAppeal(b, ready ? speed : 0),
   };
 }
 
@@ -326,7 +360,8 @@ function analyzeService(s: BizState, b: Business, t: TemplateDef): Analysis {
   // 1人が1週間にこなせる仕事（人週）。腕前3でちょうど1人週
   const capacity = staff.reduce((a, e) => a + productivity(s, e) * (0.5 + e.skills[skill] / 6) * (0.5 + 0.5 * pcShare), 0);
   const salesPower = staff.reduce((a, e) => a + e.skills.sales, 0) * 0.3;
-  const demand = (2 + s.reputation / 8 + b.awareness * 10 + salesPower) * priceFactor(t, b.price);
+  const comp = applyCompetition(s, b, 0.5 + 0.5 * pcShare, notes);
+  const demand = (2 + s.reputation / 8 + b.awareness * 10 + salesPower) * priceFactor(t, b.price) * comp.factor;
   const sold = Math.min(demand, capacity);
   const d = dataReady(s, b, res.offices.flatMap((o) => o.items.filter((i) => i.type === 'pc').map((i) => i.id)));
   const record = d.tablesOk && d.reach;
@@ -336,8 +371,10 @@ function analyzeService(s: BizState, b: Business, t: TemplateDef): Analysis {
   const util = capacity > 0 ? demand / capacity : demand > 0 ? 9 : 0;
   const avg = staff.length ? staff.reduce((a, e) => a + e.skills[skill], 0) / staff.length : 0;
   const qualityTarget = clamp(20 + avg * 15 - (util > 1.2 ? 10 : 0), 0, 100);
-  return { demand: Math.round(demand * 10) / 10, capacity: Math.round(capacity * 10) / 10, sales: Math.round(sold * 10) / 10, bottleneck: util > 1 ? '働く人の数・腕前' : '仕事の依頼の数', checks, notes, unitCost: 0, revenue, qualityTarget, utilization: util, record };
+  return { demand: Math.round(demand * 10) / 10, capacity: Math.round(capacity * 10) / 10, sales: Math.round(sold * 10) / 10, bottleneck: util > 1 ? '働く人の数・腕前' : '仕事の依頼の数', checks, notes, unitCost: 0, revenue, qualityTarget, utilization: util, record, competition: comp, appeal: compAppeal(b, 0.5 + 0.5 * pcShare) };
 }
+
+const compAppeal = (b: Business, tech: number) => appeal(b.price, rulesFor(b.template, b.channel).refPrice, b.quality, b.awareness, tech);
 
 export function analyze(s: BizState, b: Business, outageHours = 0): Analysis {
   const t = rulesFor(b.template, b.channel);

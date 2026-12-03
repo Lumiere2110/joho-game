@@ -6,7 +6,8 @@
 import { drillById, judgeDrill } from '../drills';
 import type { Block } from '../program';
 import { Rng } from '../rng';
-import { DATA_TABLES, OPENING_WEEKS, SIZES, START_MONEY, itemDef, linkDef, rulesFor, tablesFor, templateById } from './catalog';
+import { DATA_TABLES, OPENING_WEEKS, SIZES, START_MONEY, defaultSupplier, itemDef, linkDef, rulesFor, supplierById, supplierCategory, tablesFor, templateById } from './catalog';
+import { rivalValue, rivalsOf } from './market';
 import { loanLimit, rent } from './model';
 import { validateLink } from './network';
 import { checkAchievements, log, refreshCandidates, runWeek } from './sim';
@@ -30,6 +31,8 @@ export type BizAction =
   | { type: 'createBusiness'; name: string; product: string; template: TemplateId; channel: Channel; price: number; unitCost: number; marketing: number; siteId: string | null }
   | { type: 'updateBusiness'; id: string; patch: Partial<Pick<Business, 'name' | 'product' | 'price' | 'unitCost' | 'marketing' | 'siteId' | 'catalog' | 'active'>> }
   | { type: 'closeBusiness'; id: string }
+  | { type: 'setSupplier'; id: string; supplierId: string }
+  | { type: 'acquire'; id: string }
   | { type: 'hire'; id: string }
   | { type: 'fire'; id: string }
   | { type: 'assign'; id: string; to: string | null }
@@ -42,7 +45,7 @@ export type BizAction =
 
 export function newBizGame(seed: number, companyName = 'ルミエール株式会社', ceoName = 'あなた'): BizState {
   const s: BizState = {
-    version: 2,
+    version: 3,
     kind: 'sandbox',
     companyName,
     ceoName,
@@ -55,6 +58,7 @@ export function newBizGame(seed: number, companyName = 'ルミエール株式会
     links: [],
     db: { tables: [] },
     businesses: [],
+    competitors: [],
     employees: [],
     candidates: [],
     policy: { overtime: false, welfare: 0, training: 0 },
@@ -234,6 +238,7 @@ function applyBiz(s: BizState, a: BizAction, rng: Rng) {
         catalog: r.catalog ?? 0,
         active: true,
         startWeek: s.week,
+        supplierId: defaultSupplier(supplierCategory(a.template, channel)),
       };
       s.businesses.push(b);
       learn(s, t.terms);
@@ -262,6 +267,35 @@ function applyBiz(s: BizState, a: BizAction, rng: Rng) {
       s.businesses = s.businesses.filter((x) => x !== b);
       for (const e of s.employees) if (e.assign === b.id) e.assign = null;
       log(s, `事業「${b.name}」をやめました。`, 'info');
+      return;
+    }
+
+    case 'setSupplier': {
+      const b = s.businesses.find((x) => x.id === a.id);
+      const sup = supplierById(a.supplierId);
+      if (!b || !sup || sup.category !== supplierCategory(b.template, b.channel) || b.supplierId === sup.id) return;
+      b.supplierId = sup.id;
+      learn(s, ['supply-chain', ...(sup.edi ? ['edi'] : [])]);
+      log(s, `「${b.name}」の仕入先を ${sup.name} に切り替えました。`, 'info');
+      return;
+    }
+
+    // ---------------- 競合 ----------------
+    case 'acquire': {
+      const c = s.competitors.find((x) => x.id === a.id);
+      if (!c) return;
+      const price = rivalValue(c);
+      if (!pay(s, price, `${c.name} の買収`)) return;
+      // 同じ市場の自分の事業が、相手のブランド（知名度）と技術を引き継ぐ
+      const mine = s.businesses.filter((b) => b.active && rivalsOf(s, b).includes(c));
+      for (const b of mine) {
+        b.awareness = Math.min(1, b.awareness + c.awareness * 0.6);
+        if (c.quality > b.quality) b.quality += (c.quality - b.quality) * 0.3;
+      }
+      s.competitors = s.competitors.filter((x) => x !== c);
+      learn(s, ['m-and-a']);
+      log(s, `競合「${c.name}」を ${price}万円で買収しました。${mine.length ? `「${mine.map((b) => b.name).join('・')}」が相手のお客さんと知名度を引き継ぎます。` : ''}`, 'good');
+      checkAchievements(s);
       return;
     }
 

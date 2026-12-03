@@ -3,7 +3,7 @@
 // 金額の単位は「万円」。売値・原価だけは「円」で持つ。
 // できるだけ実際の相場の考え方に近づけている（家賃は坪単価、電気代は kWh 単価など）。
 // ============================================================
-import type { BizSkill, Channel, ItemType, LinkKind, LocationId, SiteKind, SiteSize, TemplateId } from './types';
+import type { BizSkill, Channel, ItemType, LinkKind, LocationId, RivalStrategy, SiteKind, SiteSize, SupplierCategory, TemplateId } from './types';
 
 export const START_MONEY = 1000; // 資本金（万円）
 export const KWH_PRICE = 30; // 電気代（円/kWh）
@@ -47,7 +47,8 @@ export const SITE_KINDS: Record<SiteKind, { name: string; icon: string; desc: st
 // ------------------------------------------------------------
 // 設備
 // ------------------------------------------------------------
-export type NetRole = 'pc' | 'pos' | 'server' | 'router' | 'switch' | 'firewall' | 'ap';
+/** ネットワークでの役割。device = ネットワークにつなぐ機器（NAS・監視・カメラ・サイネージ） */
+export type NetRole = 'pc' | 'pos' | 'server' | 'router' | 'switch' | 'firewall' | 'ap' | 'device';
 
 export interface ItemDef {
   type: ItemType;
@@ -68,6 +69,10 @@ export interface ItemDef {
   server?: { cores: number; speed: number }; // speed = 1コアあたりの速さ（S=1）
   cooling?: number; // 冷やせる熱（kW）
   ups?: boolean;
+  backup?: boolean; // データの控えをとる（NAS）
+  monitor?: boolean; // 機器を見張る（監視サーバー）
+  camera?: boolean; // 防犯カメラ
+  signage?: boolean; // デジタルサイネージ
   net?: NetRole;
   maxPorts?: number; // つなげるケーブルの数
   prefix?: string; // ネットワーク上の名前の頭（srv1 など）
@@ -94,6 +99,10 @@ export const ITEMS: ItemDef[] = [
   { type: 'switch', name: 'スイッチ（24ポート）', icon: '🔀', cost: 8, upkeep: 0.02, power: 0.03, sites: ['office', 'store', 'datacenter'], net: 'switch', maxPorts: 24, prefix: 'sw', desc: '同じネットワークの機器をたくさんつなぐ。', terms: ['switch'] },
   { type: 'firewall', name: 'ファイアウォール', icon: '🧱', cost: 40, upkeep: 0.3, power: 0.05, sites: ['office', 'datacenter'], net: 'firewall', maxPorts: 8, prefix: 'fw', desc: '通してよい通信（ポート）だけを通し、攻撃を見張る。インターネットとサーバーの間に置く。', terms: ['firewall', 'port'] },
   { type: 'ap', name: '無線LANアクセスポイント', icon: '📶', cost: 5, upkeep: 0.01, power: 0.01, sites: ['office', 'store'], net: 'ap', maxPorts: 1, prefix: 'ap', desc: 'スイッチかルーターにつなぐと、同じ拠点の PC・レジが無線でつながる（ケーブル不要）。', terms: ['wifi'] },
+  { type: 'nas', name: 'NAS（バックアップ用）', icon: '💾', cost: 25, upkeep: 0.05, power: 0.05, sites: ['office', 'datacenter'], backup: true, net: 'device', maxPorts: 1, prefix: 'nas', desc: 'ネットワークにつなぐ記憶装置。DBサーバーから届くようにつなぐと、毎晩データの控え（バックアップ）を世代ごとに残す。故障やランサムウェアのとき、ここから戻せる。', terms: ['backup', 'nas', 'rpo-rto'] },
+  { type: 'monitor', name: '監視サーバー', icon: '📈', cost: 20, upkeep: 0.1, power: 0.1, sites: ['office', 'datacenter'], monitor: true, net: 'device', maxPorts: 1, prefix: 'mon', desc: 'サーバーが動いているか・通信がおかしくないかを1分ごとに確かめ、異常をすぐ知らせる。サーバーまで届くようにつなぐと、故障に早く気づいて復旧が速くなり、攻撃にも気づきやすくなる。', terms: ['system-monitoring', 'log-monitoring', 'mtbf-mttr'] },
+  { type: 'camera', name: '防犯カメラ（ネットワーク型）', icon: '📹', cost: 8, upkeep: 0.03, power: 0.01, sites: ['store'], camera: true, net: 'device', maxPorts: 1, prefix: 'cam', desc: '録画をネットワーク越しに保存・確認できるカメラ。インターネットにつながっていると、物販の店の万引きなどの棚卸ロス（原価の約2%）を防ぐ。', terms: ['shrinkage'] },
+  { type: 'signage', name: 'デジタルサイネージ', icon: '🖼️', cost: 20, upkeep: 0.05, power: 0.2, sites: ['store'], signage: true, net: 'device', maxPorts: 1, prefix: 'sig', desc: '店頭の電子看板。インターネットにつながっていると、おすすめやセールを本社から毎日更新でき、店の前を通る人が入りやすくなる（来店 +8%）。', terms: ['digital-signage'] },
   { type: 'ups', name: 'UPS（無停電電源装置）', icon: '🔋', cost: 30, upkeep: 0.05, power: 0, sites: ['office', 'store', 'datacenter'], ups: true, desc: '停電してもしばらく電気を送り、サーバーが止まらないようにする。', terms: ['ups'] },
 ];
 export const itemDef = (t: ItemType) => ITEMS.find((i) => i.type === t)!;
@@ -193,6 +202,58 @@ export function tablesFor(template: TemplateId, channel: Channel): string[] {
   const r = rulesFor(template, channel);
   return r.subscription ? ['users'] : ['products', 'orders'];
 }
+
+// ------------------------------------------------------------
+// 仕入先（材料・商品をどこから買うか）
+// ------------------------------------------------------------
+export interface SupplierDef {
+  id: string;
+  name: string;
+  icon: string;
+  category: SupplierCategory; // food=飲食の材料 goods=物販の商品
+  cost: number; // 原価にかける倍率（標準＝1）
+  quality: number; // 品質の目標値に足す
+  reliability: number; // 1週間、欠品せずに届く確率
+  edi: boolean; // 電子発注（EDI）に対応しているか
+  desc: string;
+}
+
+export const SUPPLIERS: SupplierDef[] = [
+  { id: 'food-wholesale', name: '大手食品卸', icon: '🚚', category: 'food', cost: 1, quality: 0, reliability: 0.995, edi: true, desc: '標準。品ぞろえが安定していて、電子発注（EDI）に対応。' },
+  { id: 'food-local', name: '地元の市場', icon: '🧺', category: 'food', cost: 0.95, quality: 5, reliability: 0.96, edi: false, desc: '新鮮で少し安いが、天候しだいで仕入れられない週がある。発注は電話・FAX。' },
+  { id: 'food-organic', name: '有機農家の直送', icon: '🌱', category: 'food', cost: 1.3, quality: 15, reliability: 0.93, edi: false, desc: '高いが品質がとても良い。量が少なく欠品しやすい。' },
+  { id: 'goods-wholesale', name: '総合問屋', icon: '🚚', category: 'goods', cost: 1, quality: 0, reliability: 0.995, edi: true, desc: '標準。たくさんのメーカーの商品をまとめて仕入れる。EDI 対応。' },
+  { id: 'goods-maker', name: 'メーカー直接取引', icon: '🏭', category: 'goods', cost: 0.88, quality: 0, reliability: 0.98, edi: true, desc: '問屋を通さないので安い。EDI 対応。' },
+  { id: 'goods-import', name: '海外工場（独自商品）', icon: '🚢', category: 'goods', cost: 0.7, quality: 8, reliability: 0.9, edi: false, desc: 'とても安く、独自の商品を作れるが、船便の遅れでよく欠品する。' },
+];
+export const supplierById = (id: string) => SUPPLIERS.find((x) => x.id === id);
+/** EDI（電子発注）と売上データを組み合わせたときの原価の下がり方（発注ミス・事務作業・在庫が減る） */
+export const EDI_SAVING = 0.03;
+
+/** その事業が仕入先を使うか（店舗と、月額でないネット通販）。使わないなら null */
+export function supplierCategory(template: TemplateId, channel: Channel): SupplierCategory | null {
+  if (channel === 'service') return null;
+  const r = rulesFor(template, channel);
+  if (r.subscription) return null;
+  return r.needsKitchen ? 'food' : 'goods';
+}
+export const defaultSupplier = (c: SupplierCategory | null) => (c === 'food' ? 'food-wholesale' : c === 'goods' ? 'goods-wholesale' : '');
+
+// ------------------------------------------------------------
+// 競合他社
+// ------------------------------------------------------------
+export const RIVAL_NAMES: Record<Exclude<TemplateId, 'custom'>, string[]> = {
+  cafe: ['珈琲ハウス木漏れ日', 'カフェ・ソレイユ', 'まちかど喫茶', 'BEAN STAND'],
+  retail: ['くらし雑貨ミナモ', 'ザッカ堂', 'ホームショップ和', 'デイリーマート'],
+  ec: ['ポチッと市場', 'はやとどけ通販', 'セレクトEC', 'ネット百貨'],
+  saas: ['クラウドワークス社', 'カンタン業務', 'TaskFlow', 'まるっと管理'],
+  contract: ['システム工房', 'テックパートナーズ', 'ミライ開発', 'コードワークス'],
+};
+export const RIVAL_STRATEGIES: Record<RivalStrategy, { name: string; desc: string }> = {
+  low: { name: '安さで勝負', desc: 'こちらより安い値段をつけてくる。' },
+  premium: { name: '品質で勝負', desc: '値段は高めだが、品質を上げ続ける。' },
+  balanced: { name: '相手に合わせる', desc: 'こちらの値段に近づけ、広告にも力を入れる。' },
+};
 
 // ------------------------------------------------------------
 // 社員

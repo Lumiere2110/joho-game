@@ -1,7 +1,7 @@
 // ============================================================
 // ネットワーク — 置いた機器とケーブルから、つながり方・IPアドレス・到達性を調べる
 //   ・機器（PC・レジ・サーバー・ルーター・スイッチ・ファイアウォール・無線AP）がノード
-//   ・ケーブル／回線（Link）が辺。無線APがつながっていれば、同じ拠点の PC・レジは無線でつながる
+//   ・ケーブル／回線（Link）が辺。無線APがつながっていれば、同じ拠点の PC・レジ・カメラなどは無線でつながる
 //   ・インターネットから中に入る通信は、通り道のルーター・ファイアウォールで
 //     そのポートを開けていないと通れない（ポート転送・パケットフィルタリング）
 //   ・中から外へ出る通信（PC がWebを見る、レジがカード会社に問い合わせる）は通れる（NAT）
@@ -133,7 +133,7 @@ export function graph(s: BizState, down: Set<string> = new Set()): Map<string, E
     if (!ap) continue;
     for (const it of site.items) {
       const r = itemDef(it.type).net;
-      if ((r === 'pc' || r === 'pos') && degree(s, it.id) === 0) add(ap.id, it.id, 300, 'wifi');
+      if ((r === 'pc' || r === 'pos' || r === 'device') && degree(s, it.id) === 0) add(ap.id, it.id, 300, 'wifi');
     }
   }
   return g;

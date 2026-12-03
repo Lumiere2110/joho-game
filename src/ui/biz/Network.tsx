@@ -8,7 +8,7 @@ import { T } from '../common';
 import { useBiz } from './BizApp';
 import { ItemPanel } from './Sites';
 
-const LAYER: Record<string, number> = { router: 0, firewall: 1, switch: 2, ap: 2, server: 3, pc: 4, pos: 4 };
+const LAYER: Record<string, number> = { router: 0, firewall: 1, switch: 2, ap: 2, server: 3, pc: 4, pos: 4, device: 4 };
 const COL_W = 230;
 const ROW_H = 74;
 const TOP = 90;

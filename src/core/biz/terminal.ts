@@ -3,7 +3,9 @@
 // runCommand は「画面に出す文字」と「実行する操作（Action）」を返すだけで、状態は変えない。
 // SQL（SELECT・CREATE TABLE など）はそのまま入力できる。
 // ============================================================
-import { BIZ_SKILL_NAMES, BIZ_SKILLS, LINKS, PORTS, itemDef, linkDef } from './catalog';
+import { BIZ_SKILL_NAMES, BIZ_SKILLS, LINKS, PORTS, SUPPLIERS, itemDef, linkDef, supplierCategory } from './catalog';
+import { ENTITY_KINDS, entities, findEntity, type EntityKind } from './entities';
+import { rivalValue, rivalsOf, supplierOf } from './market';
 import type { BizAction } from './game';
 import { analyze, fixedTotal, loanLimit } from './model';
 import { INTERNET, findItem, findPath, inbound, netNodes, pathLatency, pathMbps, validateLink } from './network';
@@ -30,6 +32,11 @@ export const COMMANDS: { cmd: string; desc: string }[] = [
   { cmd: 'biz <事業> price <値段>', desc: '値段を変える（例：biz b3 price 550）' },
   { cmd: 'biz <事業> ad <万円>', desc: '1週間の広告費を変える' },
   { cmd: 'check <事業>', desc: '事業に足りないもの・技術面の影響を調べる' },
+  { cmd: 'ls [種類]', desc: '会社の中のもの（エンティティ）の一覧。種類：site item link business employee competitor supplier table' },
+  { cmd: 'inspect <ID>', desc: 'ものの属性と関連を見る（例：inspect srv1、inspect sales）' },
+  { cmd: 'market', desc: '競合他社と、こちらとの取り合いの様子' },
+  { cmd: 'acquire <競合ID>', desc: '競合他社を買収する' },
+  { cmd: 'supplier <事業> [仕入先ID]', desc: '仕入先の一覧・切り替え' },
   { cmd: 'staff', desc: '社員の一覧' },
   { cmd: 'assign <社員> <事業|it|none>', desc: '社員を配属する（it = 情報システム部）' },
   { cmd: 'nodes', desc: 'ネットワーク機器と IP アドレスの一覧（ip でも可）' },
@@ -134,6 +141,63 @@ export function runCommand(s: BizState, line: string): CommandResult {
         ],
         actions: [],
       };
+    }
+    case 'ls':
+    case 'objects': {
+      const kind = args[0] as EntityKind | undefined;
+      if (kind && !(kind in ENTITY_KINDS)) return { lines: [err(`種類は ${Object.keys(ENTITY_KINDS).join('・')} のどれかです。`)], actions: [] };
+      const list = entities(s).filter((e) => !kind || e.kind === kind);
+      const mark = { ok: '✓', warn: '△', bad: '✕', off: '－' } as const;
+      return { lines: [{ kind: 'table', columns: ['ID', '種類', '名前', '状態', 'ひとこと'], rows: list.map((e) => [e.id, ENTITY_KINDS[e.kind].name, e.name, mark[e.status], e.summary]) }, out('inspect <ID> で属性と関連を見られます。')], actions: [] };
+    }
+    case 'inspect':
+    case 'show':
+    case 'cat': {
+      if (!args[0]) return { lines: [err('使い方：inspect <ID>（ls で一覧）')], actions: [] };
+      const e = findEntity(s, args.join(' '));
+      if (!e) return { lines: [err(`「${args.join(' ')}」は見つかりません（ls で一覧）。`)], actions: [] };
+      return {
+        lines: [
+          out(`${e.icon} ${e.name}（${ENTITY_KINDS[e.kind].name}・ID ${e.id}）　${e.summary}`),
+          { kind: 'table', columns: ['属性', '値'], rows: e.attrs.map((a) => [a.label, a.value]) },
+          ...(e.relations.length ? [out('関連：' + e.relations.map((r) => `${r.label} → ${r.id}`).join('　'))] : []),
+        ],
+        actions: [],
+      };
+    }
+    case 'market': {
+      if (!s.competitors.length) return { lines: [out('今のところ競合他社はいません。事業がもうかり始めると、まねをする会社が参入してきます。')], actions: [] };
+      return {
+        lines: [
+          { kind: 'table', columns: ['ID', '会社', '市場', '作戦', '値段', '品質', 'IT', 'シェア', '買収額'], rows: s.competitors.map((c) => [c.id, c.name, c.template, c.strategy, c.price, Math.round(c.quality), Math.round(c.tech), `${Math.round(c.share * 100)}%`, rivalValue(c)]) },
+          ...s.businesses.filter((b) => rivalsOf(s, b).length).map((b) => out(`${b.name}：比べて選ぶお客さんのうち ${Math.round((analyze(s, b).competition?.share ?? 1) * 100)}% がこちら`)),
+        ],
+        actions: [],
+      };
+    }
+    case 'acquire': {
+      const c = s.competitors.find((x) => x.id === args[0] || x.name === args[0]);
+      if (!c) return { lines: [err('使い方：acquire <競合ID>（market で一覧）')], actions: [] };
+      if (s.money < rivalValue(c)) return { lines: [err(`お金が足りません（${rivalValue(c)}万円必要）。`)], actions: [] };
+      return { lines: [ok(`${c.name} を ${rivalValue(c)}万円で買収します。`)], actions: [{ type: 'acquire', id: c.id }] };
+    }
+    case 'supplier': {
+      const b = args[0] ? findBiz(s, args[0]) : s.businesses.find((x) => supplierCategory(x.template, x.channel));
+      if (!b) return { lines: [err('使い方：supplier <事業> [仕入先ID]')], actions: [] };
+      const cat = supplierCategory(b.template, b.channel);
+      if (!cat) return { lines: [err(`${b.name} は仕入れをしない事業です。`)], actions: [] };
+      const list = SUPPLIERS.filter((x) => x.category === cat);
+      if (!args[1])
+        return {
+          lines: [
+            out(`${b.name} の今の仕入先：${supplierOf(b)!.name}`),
+            { kind: 'table', columns: ['ID', '名前', '原価', '品質', '欠品しない率', 'EDI'], rows: list.map((x) => [x.id, x.name, `${Math.round(x.cost * 100)}%`, x.quality, `${(x.reliability * 100).toFixed(1)}%`, x.edi ? '対応' : '－']) },
+          ],
+          actions: [],
+        };
+      const sup = list.find((x) => x.id === args[1]);
+      if (!sup) return { lines: [err(`仕入先「${args[1]}」はこの事業では使えません。`)], actions: [] };
+      return { lines: [ok(`${b.name} の仕入先を ${sup.name} にします。`)], actions: [{ type: 'setSupplier', id: b.id, supplierId: sup.id }] };
     }
     case 'staff':
       if (!s.employees.length) return { lines: [out('社員がいません。「社員」画面で採用しましょう。')], actions: [] };

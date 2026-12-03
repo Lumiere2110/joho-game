@@ -16,6 +16,7 @@ import { BusinessTab, DashboardTab, MoneyTab, StaffTab } from './Manage';
 import { NetworkTab } from './Network';
 import { SitesTab } from './Sites';
 import { DatabaseTab, TerminalTab } from './Data';
+import { MarketTab, ObjectsTab } from './World';
 
 export interface BizCtxValue {
   s: BizState;
@@ -33,9 +34,11 @@ export const useBiz = () => useContext(BizCtx);
 const TABS: { id: BizTab; label: string; icon: string }[] = [
   { id: 'dash', label: '経営ダッシュボード', icon: '📊' },
   { id: 'biz', label: '事業', icon: '💼' },
+  { id: 'market', label: '市場', icon: '⚔️' },
   { id: 'sites', label: '拠点・設備', icon: '🏗️' },
   { id: 'net', label: 'ネットワーク', icon: '🔌' },
   { id: 'db', label: 'データベース', icon: '🗃️' },
+  { id: 'objects', label: 'オブジェクト', icon: '🧊' },
   { id: 'term', label: 'ターミナル', icon: '⌨️' },
   { id: 'staff', label: '社員', icon: '👥' },
   { id: 'money', label: '財務', icon: '💴' },
@@ -181,6 +184,8 @@ export function BizApp({ onExit }: { onExit: () => void }) {
         <main className="main wide">
           {tab === 'dash' && <DashboardTab />}
           {tab === 'biz' && <BusinessTab />}
+          {tab === 'market' && <MarketTab />}
+          {tab === 'objects' && <ObjectsTab />}
           {tab === 'sites' && <SitesTab />}
           {tab === 'net' && <NetworkTab />}
           {tab === 'db' && <DatabaseTab />}

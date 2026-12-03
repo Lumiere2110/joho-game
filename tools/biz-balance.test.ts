@@ -27,7 +27,7 @@ function run(name: string, s: BizState, weeks = 26) {
     const h = s.history.at(-1)!;
     if (i % 4 === 3) rows.push(`w${h.week}: 売上${Math.round(h.revenue)} 利益${Math.round(h.profit)} 資金${Math.round(s.money)} 満足${Math.round(h.satisfaction)} 評判${Math.round(s.reputation)}`);
   }
-  console.log(`== ${name} (開始時の資金 ${1000}) ==\n` + rows.join('\n') + `\n  ${s.businesses.map((b) => `${b.name}: ${JSON.stringify(analyze(s, b).bottleneck)} 品質${Math.round(b.quality)} 認知${Math.round(b.awareness * 100)}% 契約${Math.round(b.customers)}`).join('\n  ')}`);
+  console.log(`== ${name} (開始時の資金 ${1000}) ==\n` + rows.join('\n') + `\n  ${s.businesses.map((b) => `${b.name}: ${JSON.stringify(analyze(s, b).bottleneck)} 品質${Math.round(b.quality)} 認知${Math.round(b.awareness * 100)}% 契約${Math.round(b.customers)}`).concat(s.competitors.map((c) => `競合 ${c.name}（${c.strategy}）シェア${Math.round(c.share * 100)}% 資金${Math.round(c.cash)}`)).join('\n  ')}`);
   return s;
 }
 

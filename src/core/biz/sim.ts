@@ -9,7 +9,8 @@
 import type { Rng } from '../rng';
 import { BIZ_SKILLS, FAMILY, GIVEN, TITLES, itemDef, linkDef, marketSalary, rulesFor, tablesFor } from './catalog';
 import { analyze, avgSatisfaction, companyValue, heatOf, liveWebServers, onlineReady, productivity, satisfactionTarget, weeklyFixed, OPEN_HOURS, columnsOf } from './model';
-import { exposures, inbound, isWan, outbound } from './network';
+import { exposures, findPath, inbound, isWan, outbound, serversByRole } from './network';
+import { maybeEnter, rivalOutages, shortageChance, supplierOf, updateRivals } from './market';
 import { appendRows, hasColumns } from './sql';
 import type { BizSkill, BizState, BizWeek, Business, Employee, Incident, WeekReport } from './types';
 
@@ -57,8 +58,22 @@ export function itPower(s: BizState) {
   return s.employees.filter((e) => e.assign === 'it').reduce((a, e) => a + e.skills.infra * productivity(s, e), 0);
 }
 
-/** 復旧にかかる時間（時間）。IT担当がいると早い */
-export const repairHours = (s: BizState, base: number) => Math.max(1, base / (1 + itPower(s) / 3));
+/** 監視サーバーがサーバーまで届いているか（届かないと見張れない） */
+export function monitoring(s: BizState) {
+  const mons = s.sites.flatMap((x) => x.items.filter((i) => itemDef(i.type).monitor));
+  const servers = s.sites.flatMap((x) => x.items.filter((i) => itemDef(i.type).server));
+  return servers.length > 0 && mons.some((m) => servers.some((v) => findPath(s, m.id, v.id)));
+}
+
+/** DBサーバーから NAS に届き、バックアップがとれているか */
+export function backedUp(s: BizState) {
+  const nas = s.sites.flatMap((x) => x.items.filter((i) => itemDef(i.type).backup));
+  const dbs = serversByRole(s, 'db');
+  return dbs.length > 0 && nas.some((n) => dbs.some((d) => findPath(s, d.item.id, n.id)));
+}
+
+/** 復旧にかかる時間（時間）。IT担当がいると早く、監視があると早く気づける */
+export const repairHours = (s: BizState, base: number) => Math.max(1, base / (1 + itPower(s) / 3) / (monitoring(s) ? 1.5 : 1));
 
 /** 攻撃が成功する確率（1回あたり） */
 export function attackRisk(s: BizState) {
@@ -67,7 +82,7 @@ export function attackRisk(s: BizState) {
   for (const x of ex) p += x.firewall ? 0.12 : 0.3;
   const webs = s.sites.flatMap((site) => site.items.filter((i) => i.role === 'web'));
   if (webs.some((w) => inbound(s, w.id, 443).ok && !inbound(s, w.id, 443).firewall)) p += 0.08; // 見張りなしで公開
-  return Math.min(0.9, p / (1 + itPower(s) / 5));
+  return Math.min(0.9, (p / (1 + itPower(s) / 5)) * (monitoring(s) ? 0.8 : 1));
 }
 
 export function runWeek(s: BizState, rng: Rng) {
@@ -87,7 +102,17 @@ export function runWeek(s: BizState, rng: Rng) {
       // サーバーの故障：1週間に約0.8%（平均で約2年に1回）。冷やしきれないと4倍
       if (rng.chance(hot ? 0.032 : 0.008)) {
         const h = repairHours(s, 24);
-        incidents.push({ week: s.week, kind: 'failure', node: it.id, title: `${it.id} が故障`, detail: `${hot ? '熱がこもって' : ''}ディスクが壊れ、${h.toFixed(0)}時間止まった。${it.role === 'db' ? 'DBサーバーが1台しかないと、その間サービス全体が止まる（冗長化が大事）。' : ''}` });
+        let extra = it.role === 'db' ? 'DBサーバーが1台しかないと、その間サービス全体が止まる（冗長化が大事）。' : '';
+        if (it.role === 'db') {
+          if (backedUp(s)) extra += 'NAS のバックアップからデータを戻せた。';
+          else {
+            // バックアップがないと、最後に保存した時点からのデータを失う
+            s.money -= 15;
+            s.reputation = Math.max(0, s.reputation - 3);
+            extra += 'バックアップがなく、直近のデータを失った（復旧作業 15万円・評判 −3）。NAS を置いて DB サーバーとつなごう。';
+          }
+        }
+        incidents.push({ week: s.week, kind: 'failure', node: it.id, title: `${it.id} が故障`, detail: `${hot ? '熱がこもって' : ''}ディスクが壊れ、${h.toFixed(0)}時間止まった。${monitoring(s) ? '監視サーバーがすぐ知らせた。' : ''}${extra}` });
         addOutage(new Set([it.id]), h);
       }
     }
@@ -129,18 +154,26 @@ export function runWeek(s: BizState, rng: Rng) {
         const webs = s.sites.flatMap((site) => site.items.filter((i) => i.role === 'web'));
         const target = webs[0];
         if (target) {
-          const h = repairHours(s, 48);
-          s.money -= 20;
-          s.reputation = Math.max(0, s.reputation - 5);
-          incidents.push({ week: s.week, kind: 'attack', node: target.id, title: `${target.id} がランサムウェアに感染`, detail: `Webサーバーのデータが暗号化され、${h.toFixed(0)}時間かけて復旧した（20万円）。ファイアウォールと IT 担当の見張りで防ぎやすくなる。` });
+          // バックアップがあれば、身代金を払わずに控えから戻せる
+          const bk = backedUp(s);
+          const h = repairHours(s, bk ? 12 : 48);
+          const cost = bk ? 5 : 20;
+          s.money -= cost;
+          s.reputation = Math.max(0, s.reputation - (bk ? 2 : 5));
+          incidents.push({ week: s.week, kind: 'attack', node: target.id, title: `${target.id} がランサムウェアに感染`, detail: `Webサーバーのデータが暗号化され、${h.toFixed(0)}時間かけて復旧した（${cost}万円）。${bk ? 'NAS のバックアップから戻せたので早く済んだ。' : 'バックアップ（NAS）があれば控えから早く戻せる。'}ファイアウォールと IT 担当・監視の見張りで防ぎやすくなる。` });
           addOutage(new Set(webs.map((w) => w.id)), h);
         }
       }
     } else incidents.push({ week: s.week, kind: 'info', title: '攻撃を防いだ', detail: 'インターネットからの不審な通信があったが、侵入されなかった。' });
   }
 
+  // ---- 競合のシステム障害 ----
+  rivalOutages(s, rng, incidents);
+
   // ---- 2. 事業ごとの売上 ----
   const weeks: BizWeek[] = [];
+  const appealOf = new Map<string, number>(); // 競合との取り合いに使う、こちらの魅力
+  const profitOf = new Map<string, number>();
   const utilOf = new Map<string, number>();
   let revenue = 0;
   let cogs = 0;
@@ -149,8 +182,12 @@ export function runWeek(s: BizState, rng: Rng) {
     const oh = outage.get(b.id) ?? 0;
     const a = analyze(s, b, oh);
     const closed = b.siteId ? storeClosed.get(b.siteId) ?? 0 : 0;
-    let sales = a.sales * (1 - closed / OPEN_HOURS);
-    const rev = a.revenue * (1 - closed / OPEN_HOURS);
+    // 仕入先の欠品：その週は品切れが多く、売れる数が4割減る
+    const sup = supplierOf(b);
+    const short = sup && rng.chance(shortageChance(sup, a.record)) ? 0.6 : 1;
+    if (short < 1) incidents.push({ week: s.week, kind: 'market', title: `「${b.name}」で欠品`, detail: `仕入先（${sup!.name}）から商品・材料が届かず、品切れが続いた（売上 −40%）。${sup!.edi ? '' : '電子発注（EDI）対応の仕入先なら、売上データから自動で発注して欠品を減らせる。'}` });
+    let sales = a.sales * (1 - closed / OPEN_HOURS) * short;
+    const rev = a.revenue * (1 - closed / OPEN_HOURS) * short;
     if (b.channel === 'online' && rulesFor(b.template, b.channel).subscription) {
       // 月額課金：今週の契約者数で売上が決まる
       b.customers = Math.max(0, b.customers + (a.signups ?? 0) - (a.churn ?? 0));
@@ -160,6 +197,8 @@ export function runWeek(s: BizState, rng: Rng) {
     revenue += rev;
     cogs += cost;
     utilOf.set(b.id, a.utilization);
+    appealOf.set(b.id, a.appeal ?? 0);
+    profitOf.set(b.id, rev - cost - b.marketing);
     weeks.push({ id: b.id, name: b.name, demand: a.demand, capacity: a.capacity, sales: Math.round(sales * 10) / 10, revenue: rev, cost: cost + b.marketing, bottleneck: a.bottleneck, notes: a.notes, response: a.response, rho: a.rho, outageHours: oh || undefined });
     // 品質と認知度
     b.quality += (a.qualityTarget - b.quality) * 0.2;
@@ -167,6 +206,10 @@ export function runWeek(s: BizState, rng: Rng) {
     // ---- 3. データベースに記録 ----
     if (a.record) writeData(s, b, sales, rng);
   }
+
+  // ---- 競合の動き・撤退・参入 ----
+  updateRivals(s, appealOf, incidents);
+  maybeEnter(s, rng, incidents, profitOf);
 
   // ---- 4. 社員 ----
   for (const e of [...s.employees]) {
@@ -208,7 +251,7 @@ export function runWeek(s: BizState, rng: Rng) {
   const report: WeekReport = { week: s.week, revenue, expenses, profit: revenue - expenses, breakdown, businesses: weeks, satisfaction: avgSatisfaction(s), incidents };
   s.history.push(report);
   if (s.history.length > 104) s.history.shift();
-  for (const i of incidents) log(s, `${i.title}：${i.detail}`, i.kind === 'info' ? 'info' : 'bad');
+  for (const i of incidents) log(s, `${i.title}：${i.detail}`, i.kind === 'info' || (i.kind === 'market' && /障害|撤退/.test(i.title)) ? 'info' : 'bad');
   log(s, `第${s.week}週：売上 ${Math.round(revenue)}万円・費用 ${Math.round(expenses)}万円・利益 ${Math.round(revenue - expenses)}万円`, revenue >= expenses ? 'good' : 'info');
   s.week++;
   refreshCandidates(s, rng);
@@ -290,6 +333,11 @@ export const ACHIEVEMENTS: Achievement[] = [
   { id: 'team10', name: 'チーム10人', desc: '社員が10人になる', check: (s) => s.employees.length >= 10 },
   { id: 'happy', name: '働きがいのある会社', desc: '社員5人以上で、平均満足度が80以上', check: (s) => s.employees.length >= 5 && avgSatisfaction(s) >= 80 },
   { id: 'rev1000', name: '週商1000万円', desc: '1週間の売上が1000万円をこえる（年商5億円）', check: (s) => s.history.some((h) => h.revenue >= 1000) },
+  { id: 'backup', name: '備えあれば', desc: 'NAS を置き、DB サーバーのバックアップをとる', check: (s) => backedUp(s) },
+  { id: 'watch', name: '見張り番', desc: '監視サーバーでサーバーを見張る', check: (s) => monitoring(s) },
+  { id: 'supplier', name: '取引先を選ぶ', desc: '仕入先を標準から切り替える', check: (s) => s.businesses.some((b) => b.supplierId && !b.supplierId.endsWith('wholesale')) },
+  { id: 'rival-out', name: '競争に勝つ', desc: '同じ市場の競合が撤退する', check: (s) => s.log.some((l) => l.text.includes('競争に勝った')) },
+  { id: 'acquire', name: 'M&A', desc: '競合他社を買収する', check: (s) => s.log.some((l) => l.text.includes('を買収しました')) },
   { id: 'value', name: '企業価値10億円', desc: '会社の価値が10億円（10万万円）をこえる', check: (s) => companyValue(s) >= 100000 },
 ];
 

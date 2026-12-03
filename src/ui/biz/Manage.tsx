@@ -1,6 +1,7 @@
 // 経営の画面：ダッシュボード・事業・社員・財務
 import { useState } from 'react';
-import { BIZ_SKILL_NAMES, BIZ_SKILLS, DATA_TABLES, TEMPLATES, locationById, marketSalary, rulesFor, tablesFor, templateById } from '../../core/biz/catalog';
+import { BIZ_SKILL_NAMES, BIZ_SKILLS, DATA_TABLES, SUPPLIERS, TEMPLATES, locationById, marketSalary, rulesFor, supplierCategory, tablesFor, templateById } from '../../core/biz/catalog';
+import { supplierOf } from '../../core/biz/market';
 import { bizGuide } from '../../core/biz/guide';
 import { analyze, companyValue, fixedTotal, loanLimit, officeResources, officeWorkers, satisfactionTarget, staffOf, weeklyFixed, type Analysis } from '../../core/biz/model';
 import { ACHIEVEMENTS, attackRisk } from '../../core/biz/sim';
@@ -393,6 +394,14 @@ function BusinessCard({ b }: { b: Business }) {
               )}
             </div>
           )}
+          {a.competition && a.competition.rivals.length > 0 && (
+            <div className="small">
+              ⚔️ <T id="market-share">競合</T>：{a.competition.rivals.map((r) => `${r.name} ${Math.round(r.share * 100)}%`).join('・')}　こちら <b>{Math.round(a.competition.share * 100)}%</b>
+              <button className="btn small" onClick={() => setTab('market')}>
+                市場を見る
+              </button>
+            </div>
+          )}
           {a.notes.map((n) => (
             <div key={n} className="tiny note-line">
               ・{n}
@@ -423,6 +432,20 @@ function BusinessCard({ b }: { b: Business }) {
         {b.channel !== 'service' && <NumField label="原価（円）" value={b.unitCost} onCommit={(v) => upd({ unitCost: v })} />}
         <NumField label="広告費（万円/週）" value={b.marketing} onCommit={(v) => upd({ marketing: v })} />
         {b.channel === 'online' && !r.subscription && <NumField label="商品数（品ぞろえ）" value={b.catalog} onCommit={(v) => upd({ catalog: v })} min={1} width={110} />}
+        {supplierCategory(b.template, b.channel) && (
+          <label className="numfield">
+            <span className="tiny muted">
+              <T id="supply-chain">仕入先</T>
+            </span>
+            <select value={supplierOf(b)?.id ?? ''} onChange={(e) => dispatch({ type: 'setSupplier', id: b.id, supplierId: e.target.value })}>
+              {SUPPLIERS.filter((x) => x.category === supplierCategory(b.template, b.channel)).map((x) => (
+                <option key={x.id} value={x.id}>
+                  {x.name}（原価{Math.round(x.cost * 100)}%）
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
         {b.channel === 'store' && (
           <label className="numfield">
             <span className="tiny muted">店舗</span>

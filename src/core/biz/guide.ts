@@ -7,7 +7,7 @@ import { tablesFor } from './catalog';
 import { analyze } from './model';
 import type { BizState } from './types';
 
-export type BizTab = 'dash' | 'biz' | 'sites' | 'net' | 'db' | 'term' | 'staff' | 'money' | 'study';
+export type BizTab = 'dash' | 'biz' | 'market' | 'sites' | 'net' | 'db' | 'objects' | 'term' | 'staff' | 'money' | 'study';
 
 export interface GuideStep {
   id: string;
